@@ -40,54 +40,52 @@ class Profil:
 
     def __repr__(self) -> str:
         return f"Profil(nazev='{self._nazev}', bodu={len(self)})"
-    
 
-# =============================================================================
-# 2. REGRESNÍ STRATEGIE (Polymorfismus - Strategy Pattern)
-# =============================================================================
 class RegresniStrategie(ABC):
+    """Abstraktní rozhraní pro regresní modely (Strategy Pattern)."""
     nazev_modelu = "Strategie"
 
     @abstractmethod
-    def natrenuj(self, x: np.ndarray, z: np.ndarray) -> dict:
+    def train(self, x: np.ndarray, z: np.ndarray) -> dict:
         pass
 
-    def _vyhodnot(self, smernice: float, usek: float, z_true: np.ndarray, z_pred: np.ndarray) -> dict:
+    def _vyhodnoceni(self, smernice: float, usek: float, z_true: np.ndarray, z_pred: np.ndarray) -> dict:
         mse = float(mean_squared_error(z_true, z_pred))
         return {
             "smernice": float(smernice),
             "usek": float(usek),
-            "mse": mse,
             "rmse": float(np.sqrt(mse)),
             "mae": float(mean_absolute_error(z_true, z_pred)),
             "r2": float(r2_score(z_true, z_pred)),
         }
 
-
 class LinearniRegrese(RegresniStrategie):
-    """Klasická lineární regrese (OLS - metoda nejmenších čtverců)."""
+    """Klasická lineární regrese."""
+    nazev_modelu = "LinearRegression (OLS)"
 
-    def natrenuj(self, x: np.ndarray, z: np.ndarray) -> dict:
-        # TODO: Připravit x do 2D tvaru (x.reshape(-1, 1)), natrénovat LinearRegression(),
-        # vytáhnout směrnici (coef_[0]), úsek (intercept_) a spočítat metriky.
-        pass
+    def train(self, x: np.ndarray, z: np.ndarray) -> dict:
+        X = x.reshape(-1, 1)
+        m = LinearRegression().fit(X, z)
+        return self._vyhodnoceni(m.coef_[0], m.intercept_, z, m.predict(X))
 
 
 class RansacRegrese(RegresniStrategie):
     """Robustní regrese RANSAC odolná vůči extrémním outlierům."""
+    nazev_modelu = "RANSACRegressor"
 
     def natrenuj(self, x: np.ndarray, z: np.ndarray) -> dict:
-        # TODO: Natrénovat RANSACRegressor(random_state=42),
-        # směrnici a úsek získat přes model.estimator_.coef_[0] a intercept_.
-        pass
-
+        X = x.reshape(-1, 1)
+        m = RANSACRegressor(residual_threshold = 0.15, random_stage = 42).fit(X, z)
+        return self._vyhodnoceni(m.estimator_.coef_[0], m.estimator_.intercept_, z, m.predict(X))
 
 class HuberRegrese(RegresniStrategie):
     """Robustní Huberova regrese snižující váhu odlehlých bodů."""
+    nazev_modelu = "HuberRegressor"
 
-    def natrenuj(self, x: np.ndarray, z: np.ndarray) -> dict:
-        # TODO: Natrénovat HuberRegressor(), vytáhnout parametry a metriky.
-        pass
+    def train(self, x: np.ndarray, z: np.ndarray) -> dict:
+        X = x.reshape(-1, 1)
+        m = HuberRegressor(max_iter=500).fit(X, z)
+        return self._vyhodnoceni(m.coef_[0], m.intercept_, z, m.predict(X)) 
 
 
 # =============================================================================
