@@ -4,33 +4,43 @@ import matplotlib.pyplot as plt
 from sklearn.linear_model import LinearRegression, RANSACRegressor, HuberRegressor
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 
-
-# =============================================================================
-# 1. DATOVÁ TŘÍDA (Zapouzdření a přetěžování operátorů)
-# =============================================================================
 class Profil:
     """Reprezentuje 2D profil (souřadnice X, Z) naměřený jednou snímací hlavou."""
-
-    def __init__(self, x: np.ndarray, z: np.ndarray, nazev: str = "Sensor"):
+    def __init__(self, x: np.ndarray, z: np.ndarray, nazev: str = "Senzor"):
             self.x = np.asarray(x, dtype=float).ravel()
             self.z = np.asarray(z, dtype=float).ravel()
             self.nazev = nazev
 
-    def filtr_outliery(self, x_min: float = 0.5) -> "Profil":
-            # Odstranění NaN a okrajových odlesků u levého okraje (X < 0.5 mm)
-            maska = np.isfinite(self.x) & np.isfinite(self.z) & (self.x >= x_min)
-            return Profil(self.x[maska], self.z[maska], self.nazev)
+    @property
+    def x(self) -> np.ndarray:
+        return self._x
+
+    @property
+    def z(self) -> np.ndarray:
+        return self._z
+
+    @property
+    def nazev(self) -> str:
+        return self._nazev
+
+    def predzpracovani(self, x_min: float = 0.5) -> "Profil":
+            maska = np.isfinite(self._x) & np.isfinite(self._z) & (self._x >= x_min)
+            return Profil(self._x[maska], self._z[maska], self._nazev)
     
-    def otoc(self, uhel_rad: float) -> "Profil":
-        # 2D rotační matice kolem počátku (0, 0)
+    def rotace(self, uhel_rad: float) -> "Profil":
         c, s = np.cos(uhel_rad), np.sin(uhel_rad)
-        return Profil(self.x * c - self.z * s, self.x * s + self.z * c, self.nazev)
+        return Profil(self._x * c - self._z * s, self._x * s + self._z * c, self._nazev)
     
     def __add__(self, posuv: tuple[float, float]) -> "Profil":
-        # Přetížení operátoru '+' pro posuv profilu zápisem: profil + (dx, dz)
         dx, dz = posuv
-        return Profil(self.x + dx, self.z + dz, self.nazev)
+        return Profil(self._x + dx, self._z + dz, self._nazev)
 
+    def __len__(self) -> int:
+        return len(self._x)
+
+    def __repr__(self) -> str:
+        return f"Profil(nazev='{self._nazev}', bodu={len(self)})"
+    
 
 # =============================================================================
 # 2. REGRESNÍ STRATEGIE (Polymorfismus - Strategy Pattern)
