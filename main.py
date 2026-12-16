@@ -1,16 +1,29 @@
+import os
 from abc import ABC, abstractmethod
+
 import numpy as np
 import matplotlib.pyplot as plt
 from sklearn.linear_model import LinearRegression, RANSACRegressor, HuberRegressor
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
-import os
+import yaml
+
+
+class ChybaDat(Exception):
+    """Chyba volaná při chybějícím souboru nebo neplatném formátu dat."""
+
 
 class Profil:
     """Reprezentuje 2D profil (souřadnice X, Z) naměřený jednou snímací hlavou."""
-    def __init__(self, x: np.ndarray, z: np.ndarray, nazev: str = "Senzor"):
-            self._x = np.asarray(x, dtype=float).ravel()
-            self._z = np.asarray(z, dtype=float).ravel()
-            self._nazev = nazev
+    
+    def __init__(self, x: np.ndarray, z: np.ndarray, nazev: str = "Senzor", pocet_raw: int | None = None):
+        self._x = np.asarray(x, dtype=float).ravel()
+        self._z = np.asarray(z, dtype=float).ravel()
+        self._nazev = nazev
+        self._pocet_raw = len(self._x) if pocet_raw is None else int(pocet_raw)
+
+    @property
+    def pocet_raw(self) -> int:
+        return self._pocet_raw
 
     @property
     def x(self) -> np.ndarray:
@@ -25,16 +38,16 @@ class Profil:
         return self._nazev
 
     def predzpracovani(self, x_min: float = 0.5) -> "Profil":
-            maska = np.isfinite(self._x) & np.isfinite(self._z) & (self._x >= x_min)
-            return Profil(self._x[maska], self._z[maska], self._nazev)
+        maska = np.isfinite(self._x) & np.isfinite(self._z) & (self._x >= x_min)
+        return Profil(self._x[maska], self._z[maska], self._nazev, self._pocet_raw)
     
     def rotace(self, uhel_rad: float) -> "Profil":
         c, s = np.cos(uhel_rad), np.sin(uhel_rad)
-        return Profil(self._x * c - self._z * s, self._x * s + self._z * c, self._nazev)
+        return Profil(self._x * c - self._z * s, self._x * s + self._z * c, self._nazev, self._pocet_raw)
     
     def __add__(self, posuv: tuple[float, float]) -> "Profil":
         dx, dz = posuv
-        return Profil(self._x + dx, self._z + dz, self._nazev)
+        return Profil(self._x + dx, self._z + dz, self._nazev, self._pocet_raw)
 
     def __len__(self) -> int:
         return len(self._x)
@@ -42,8 +55,10 @@ class Profil:
     def __repr__(self) -> str:
         return f"Profil(nazev='{self._nazev}', bodu={len(self)})"
 
+
 class RegresniStrategie(ABC):
     """Abstraktní rozhraní pro regresní modely (Strategy Pattern)."""
+
     nazev_modelu = "Strategie"
 
     @abstractmethod
@@ -60,8 +75,10 @@ class RegresniStrategie(ABC):
             "r2": float(r2_score(z_true, z_pred)),
         }
 
+
 class LinearniRegrese(RegresniStrategie):
     """Klasická lineární regrese."""
+
     nazev_modelu = "LinearRegression (OLS)"
 
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
@@ -72,15 +89,18 @@ class LinearniRegrese(RegresniStrategie):
 
 class RansacRegrese(RegresniStrategie):
     """Robustní regrese RANSAC odolná vůči extrémním outlierům."""
+
     nazev_modelu = "RANSACRegressor"
 
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
         X = x.reshape(-1, 1)
-        m = RANSACRegressor(residual_threshold = 0.15, random_state = 42).fit(X, z)
+        m = RANSACRegressor(residual_threshold=0.15, random_state=42).fit(X, z)
         return self._vyhodnoceni(m.estimator_.coef_[0], m.estimator_.intercept_, z, m.predict(X))
+
 
 class HuberRegrese(RegresniStrategie):
     """Robustní Huberova regrese snižující váhu odlehlých bodů."""
+
     nazev_modelu = "HuberRegressor"
 
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
@@ -88,17 +108,39 @@ class HuberRegrese(RegresniStrategie):
         m = HuberRegressor(max_iter=500).fit(X, z)
         return self._vyhodnoceni(m.coef_[0], m.intercept_, z, m.predict(X)) 
 
+
 class KalibratorProfilometru:
     """Řídící třída pro výpočet kalibračních parametrů, transformaci a vykreslení."""
+
     def __init__(self, strategie: RegresniStrategie):
         self._strategie = strategie
-        self._posuv_x = self._posuv_z = 0.0
         self._uhel_a: float = 0.0
         self._uhel_b: float = 0.0
         self._posuv_x: float = 0.0
-        self._offset_x_a = self._offset_x_b = 0.0
-        self._offset_z_a = self._offset_z_b = 0.0
+        self._posuv_z: float = 0.0
+        self._offset_x_a: float = 0.0
+        self._offset_x_b: float = 0.0
+        self._offset_z_a: float = 0.0
+        self._offset_z_b: float = 0.0
+        self._preproc: bool = True
+        self._x_min: float = 0.5
 
+    @property
+    def uhel_a_deg(self) -> float:
+        return float(np.degrees(self._uhel_a))
+
+    @property
+    def uhel_b_deg(self) -> float:
+        return float(np.degrees(self._uhel_b))
+
+    @property
+    def posuv_x(self) -> float:
+        return self._posuv_x
+
+    @property
+    def posuv_z(self) -> float:
+        return self._posuv_z
+    
     @property
     def parametry(self) -> dict:
         return {
@@ -122,64 +164,135 @@ class KalibratorProfilometru:
         maska = np.abs(z - stred) < 0.4
         return float(np.median(z[maska])) if np.any(maska) else float(np.median(z))
     
-    def kalibrace_uhlu(self, profil_a: Profil, profil_b: Profil, preproc: bool = True) -> tuple[dict, dict]:
-        a = profil_a.predzpracovani() if preproc else profil_a
-        b = profil_b.predzpracovani() if preproc else profil_b
-        va, vb = self._strategie.train(a.x, a.z), self._strategie.train(b.x, b.z)
-        self._uhel_a, self._uhel_b = float(-np.arctan(va["smernice"])), float(-np.arctan(vb["smernice"]))
+    def kalibrace_uhlu(self, profil_a: Profil, profil_b: Profil, preproc: bool = True, x_min: float = 0.5) -> tuple[dict, dict]:
+        self._preproc = preproc
+        self._x_min = x_min
+        a = profil_a.predzpracovani(x_min) if preproc else profil_a
+        b = profil_b.predzpracovani(x_min) if preproc else profil_b
+
+        va = self._strategie.train(a.x, a.z)
+        vb = self._strategie.train(b.x, b.z)
+        self._uhel_a = float(-np.arctan(va["smernice"]))
+        self._uhel_b = float(-np.arctan(vb["smernice"]))
         self._offset_z_a = -float(np.median(a.rotace(self._uhel_a).z))
         self._offset_z_b = -float(np.median(b.rotace(self._uhel_b).z))
         return va, vb
 
-    def kalibrace_posuvu(self, profil_a: Profil, profil_b: Profil) -> tuple[float, float]:
-        a = profil_a.predzpracovani().rotace(self._uhel_a) + (0.0, self._offset_z_a)
-        b = profil_b.predzpracovani().rotace(self._uhel_b) + (0.0, self._offset_z_b)
+    def kalibrace_posuvu(self, profil_a: Profil, profil_b: Profil, sirka_ref: float | None = None) -> tuple[float, float]:
+        x_prah = self._x_min if self._preproc else 0.0
+        a = profil_a.predzpracovani(x_prah).rotace(self._uhel_a) + (0.0, self._offset_z_a)
+        b = profil_b.predzpracovani(x_prah).rotace(self._uhel_b) + (0.0, self._offset_z_b)
         z_top = max(self._uroven_zakladny(a.z), self._uroven_zakladny(b.z))
         z_bot = min(np.percentile(a.z, 5), np.percentile(b.z, 5))
         hloubka = z_top - z_bot
-        dno_a, dno_b = a.z < (z_bot + 0.25 * hloubka), b.z < (z_bot + 0.25 * hloubka)
+        dno_a = a.z < (z_bot + 0.25 * hloubka)
+        dno_b = b.z < (z_bot + 0.25 * hloubka)
 
         if np.sum(dno_a) >= 10 and np.sum(dno_b) >= 10:
             ra = self._strategie.train(a.x[dno_a], a.z[dno_a])
             rb = self._strategie.train(b.x[dno_b], b.z[dno_b])
-            self._posuv_z = float((ra["smernice"] * np.mean(a.x[dno_a]) + ra["usek"]) - (rb["smernice"] * np.mean(b.x[dno_b]) + rb["usek"]))
+            z_a = ra["smernice"] * np.mean(a.x[dno_a]) + ra["usek"]
+            z_b = rb["smernice"] * np.mean(b.x[dno_b]) + rb["usek"]
+            self._posuv_z = float(z_a - z_b)
             self._offset_z_b += self._posuv_z
-            stin_a, stin_b = hloubka * np.tan(abs(self._uhel_a)), hloubka * np.tan(abs(self._uhel_b))
-            dx_l = (float(np.min(a.x[dno_a])) - stin_a) - float(np.min(b.x[dno_b]))
-            dx_p = float(np.max(a.x[dno_a])) - (float(np.max(b.x[dno_b])) + stin_b)
-            self._posuv_x = float(0.5 * (dx_l + dx_p))
+
+            if sirka_ref is not None:
+                stena_a = (a.z >= z_bot + 0.25 * hloubka) & (a.z <= z_top - 0.25 * hloubka)
+                stena_b = (b.z >= z_bot + 0.25 * hloubka) & (b.z <= z_top - 0.25 * hloubka)
+                x_prava_a = float(np.median(a.x[stena_a])) if np.sum(stena_a) >= 3 else float(np.max(a.x[dno_a]))
+                x_leva_b = float(np.median(b.x[stena_b])) if np.sum(stena_b) >= 3 else float(np.min(b.x[dno_b]))
+                self._posuv_x = x_prava_a - x_leva_b - sirka_ref
+            else:
+                stin_a = hloubka * np.tan(abs(self._uhel_a))
+                stin_b = hloubka * np.tan(abs(self._uhel_b))
+                dx_l = (float(np.min(a.x[dno_a])) - stin_a) - float(np.min(b.x[dno_b]))
+                dx_p = float(np.max(a.x[dno_a])) - (float(np.max(b.x[dno_b])) + stin_b)
+                self._posuv_x = float(0.5 * (dx_l + dx_p))
         else:
-            self._posuv_x, self._posuv_z = float(np.median(a.x) - np.median(b.x)), 0.0
+            self._posuv_x = float(np.median(a.x) - np.median(b.x))
+            self._posuv_z = 0.0
 
         x_vse = np.concatenate([a.x, b.x + self._posuv_x])
         stred_x = float(0.5 * (np.min(x_vse) + np.max(x_vse)))
-        self._offset_x_a, self._offset_x_b = -stred_x, self._posuv_x - stred_x
+        self._offset_x_a = -stred_x
+        self._offset_x_b = self._posuv_x - stred_x
         return self._posuv_x, self._posuv_z
 
     def transformace(self, profil_a: Profil, profil_b: Profil, srovnat_zakladnu: bool = True) -> tuple[Profil, Profil]:
-        a = profil_a.predzpracovani().rotace(self._uhel_a) + (self._offset_x_a, self._offset_z_a)
-        b = profil_b.predzpracovani().rotace(self._uhel_b) + (self._offset_x_b, self._offset_z_b)
-        if srovnat_zakladnu:
+        x_prah = self._x_min if self._preproc else 0.0
+        a = profil_a.predzpracovani(x_prah).rotace(self._uhel_a) + (self._offset_x_a, self._offset_z_a)
+        b = profil_b.predzpracovani(x_prah).rotace(self._uhel_b) + (self._offset_x_b, self._offset_z_b)
+        if srovnat_zakladnu and len(a) > 0 and len(b) > 0:
             z0 = self._uroven_zakladny(np.concatenate([a.z, b.z]))
-            a, b = a + (0.0, -z0), b + (0.0, -z0)
+            a = a + (0.0, -z0)
+            b = b + (0.0, -z0)
         return a, b
+
+    def ulozeni_kalibrace(self, cesta: str = "kalibrace.yaml") -> str:
+        cesta = _vyres_cestu(cesta)
+        with open(cesta, "w", encoding="utf-8") as f:
+            yaml.safe_dump(self.parametry, f, sort_keys=False)
+        return cesta
+
+    @classmethod
+    def z_yamlu(cls, cesta: str = "kalibrace.yaml", strategie: RegresniStrategie | None = None) -> "KalibratorProfilometru":
+        cesta = _vyres_cestu(cesta)
+        if not os.path.exists(cesta):
+            raise ChybaDat(f"Kalibrační soubor '{cesta}' nebyl nalezen.")
+        with open(cesta, "r", encoding="utf-8") as f:
+            d = yaml.safe_load(f)
+        klice = ("angle_a_rad", "angle_b_rad", "offset_x_a_mm", "offset_x_b_mm", "offset_z_a_mm", "offset_z_b_mm")
+        if not isinstance(d, dict) or not all(k in d for k in klice):
+            raise ChybaDat(f"Soubor '{cesta}' neobsahuje všechny požadované parametry.")
+        kal = cls(strategie or LinearniRegrese())
+        kal._uhel_a = float(d["angle_a_rad"])
+        kal._uhel_b = float(d["angle_b_rad"])
+        kal._offset_x_a = float(d["offset_x_a_mm"])
+        kal._offset_x_b = float(d["offset_x_b_mm"])
+        kal._offset_z_a = float(d["offset_z_a_mm"])
+        kal._offset_z_b = float(d["offset_z_b_mm"])
+        kal._posuv_x = kal._offset_x_b - kal._offset_x_a
+        return kal
 
     def vykresleni(self, sady: list[tuple[str, Profil, Profil]]) -> None:
         pass # zatim
 
-    def nacteni_dat(cesta: str) -> tuple[Profil, Profil]:
-        cesta = cesta if os.path.isabs(cesta) else os.path.join(os.path.dirname(os.path.abspath(__file__)), cesta)
-        raw = np.load(cesta, allow_pickle=True)
-        if raw.ndim == 1 and raw.size == 1600:
-            x = np.arange(800) * 0.05
-            za, zb = raw[:800].astype(float), raw[800:].astype(float)
-            ma, mb = np.isfinite(za) & (za > -1e7), np.isfinite(zb) & (zb > -1e7)
-            return Profil(x[ma], za[ma] * 1e-5, "Senzor A"), Profil(x[mb], zb[mb] * 1e-5, "Senzor B")
-        raise ValueError(f"Nepodporovaný formát souboru '{cesta}': {raw.shape}")
 
-# =============================================================================
-# 4. SPUŠTĚNÍ PROGRAMU
-# =============================================================================
+def _vyres_cestu(cesta: str) -> str:
+    if os.path.isabs(cesta):
+        return cesta
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), cesta)
+
+
+def nacteni_dat(cesta: str) -> tuple[Profil, Profil]:
+    cesta = _vyres_cestu(cesta)
+    if not os.path.exists(cesta):
+        raise ChybaDat(f"Datový soubor '{cesta}' nebyl nalezen.")
+    try:
+        raw = np.load(cesta, allow_pickle=True)
+    except Exception as error:
+        raise ChybaDat(f"Soubor '{cesta}' se nepodařilo načíst: {error}") from error
+
+    if raw.ndim == 1 and raw.size == 1600:
+        pulka = raw.size // 2
+        x = np.arange(pulka) * 0.05
+        za = raw[:pulka].astype(float)
+        zb = raw[pulka:].astype(float)
+        ma = np.isfinite(za) & (za > -1e7)
+        mb = np.isfinite(zb) & (zb > -1e7)
+        pa = Profil(x[ma], za[ma] * 1e-5, "Senzor A", len(za))
+        pb = Profil(x[mb], zb[mb] * 1e-5, "Senzor B", len(zb))
+    elif raw.ndim == 2 and raw.shape[1] == 4:
+        pa = Profil(raw[:, 0], raw[:, 1], "Senzor A", raw.shape[0])
+        pb = Profil(raw[:, 2], raw[:, 3], "Senzor B", raw.shape[0])
+    else:
+        raise ChybaDat(f"Nepodporovaný formát souboru '{cesta}': {raw.shape}")
+
+    if len(pa) < 10 or len(pb) < 10:
+        raise ChybaDat(f"Soubor '{cesta}' obsahuje příliš málo platných bodů (A={len(pa)}, B={len(pb)}).")
+    return pa, pb
+
+
 if __name__ == "__main__":
     print("Kostra projektu připravena!")
     # TODO: Načíst data (rovná tyč, tyč s kroužkem, testovací data)
