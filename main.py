@@ -208,6 +208,7 @@ class KalibratorProfilometru:
 
     def nastaveni_strategie(self, strategie: RegresniStrategie) -> None:
         """Umožní za běhu vyměnit použitý regresní model."""
+
         self._strategie = strategie
 
     @staticmethod
@@ -308,8 +309,8 @@ class KalibratorProfilometru:
         kal._posuv_x = kal._offset_x_b - kal._offset_x_a
         return kal
 
-    def vykresleni(self, sady: list[tuple[str, Profil, Profil]]) -> None:
-        pass # zatim
+    def vykresleni(self, sady: list[tuple[str, Profil, Profil]], vitez: dict) -> None:
+        Vizualizer(self).vykresleni_figure(sady, vitez)
 
 
 def _vyres_cestu(cesta: str) -> str:
@@ -406,8 +407,92 @@ class VyhodnoceniKalibrace:
         )
 
 
+class Vizualizer:
+    """Vykresluje 6 profilů (před/po kalibraci)."""
+
+    BARVA_SENZOR_A = "#FFB700"
+    BARVA_SENZOR_B = "#00BFFF"
+    BARVA_Z_NULA = "k"
+    VELIKOST_BODU = 1
+
+    def __init__(self, kalibrator: KalibratorProfilometru):
+        self._kalibrator = kalibrator
+
+    def _plot_profil(self, ax, p: Profil, barva: str) -> None:
+        if len(p) > 1:
+            skoky = np.where(np.hypot(np.diff(p.x), np.diff(p.z)) > 0.35)[0] + 1
+            ax.plot(np.insert(p.x, skoky, np.nan), np.insert(p.z, skoky, np.nan), "-", color=barva, lw=0.9, alpha=0.45)
+        ax.scatter(p.x, p.z, s=self.VELIKOST_BODU, color=barva, label=p.nazev)
+
+    @staticmethod
+    def _max_okno(fig) -> None:
+        manager = fig.canvas.manager
+        if manager is None or not hasattr(manager, "window"):
+            return
+        try:
+            manager.window.state("zoomed")
+        except Exception:
+            try:
+                manager.window.showMaximized()
+            except Exception:
+                pass
+
+    def vykresleni_figure(
+        self, sady: list[tuple[str, Profil, Profil]], vitez: dict, maximalizovat: bool = True
+    ) -> None:
+        plt.rcParams.update({
+            "toolbar": "none",
+            "font.family": "serif",
+            "mathtext.fontset": "cm",
+            "axes.formatter.use_mathtext": True,
+        })
+        fig, axes = plt.subplots(2, 3, figsize=(15, 8))
+        if fig.canvas.manager is not None:
+            fig.canvas.manager.set_window_title("OOP Semestrální práce – Kalibrační program pro optický profilometr")
+
+        fig.suptitle("Kalibrace optického profilometru", fontsize=13, y=0.96)
+        souhrn_txt = f"Zvolený model: {vitez['nazev']}  |  RMSE = {vitez['rmse']:.6f} mm"
+        fig.text(0.5, 0.92, souhrn_txt, ha="center", va="center", fontsize=9.2, color="#262B30")
+
+        for col, (nazev, pa, pb) in enumerate(sady):
+            dvojice_kal = self._kalibrator.transformace(pa, pb)
+            for row, (dvojice, prefix) in enumerate([((pa, pb), "Před kalibrací"), (dvojice_kal, "Po kalibraci")]):
+                ax = axes[row, col]
+                self._plot_profil(ax, dvojice[0], self.BARVA_SENZOR_A)
+                self._plot_profil(ax, dvojice[1], self.BARVA_SENZOR_B)
+                if row == 1:
+                    ax.axhline(0.0, color=self.BARVA_Z_NULA, linestyle=":", lw=1.0, label="Z = 0 mm")
+                ax.set_title(f"{prefix}: {nazev}", fontsize=10)
+                ax.set_xlabel("Osa X [mm]")
+                ax.set_ylabel("Osa Z [mm]")
+                ax.set_aspect("equal", adjustable="datalim")
+                ax.grid(True, linestyle="--", alpha=0.4)
+                ax.legend(loc="upper right", fontsize=8, markerscale=5)
+
+        plt.tight_layout(rect=[0, 0, 1, 0.91])
+        if maximalizovat:
+            self._max_okno(fig)
+        plt.show()
+
+
 if __name__ == "__main__":
-    print("Kostra projektu připravena!")
-    # TODO: Načíst data (rovná tyč, tyč s kroužkem, testovací data)
-    # TODO: Porovnat Baseline (OLS bez filtru) vs. OLS s filtrem, RANSAC a Huber
-    # TODO: Vypsat přehlednou tabulku metrik a vykreslit výsledné složené profily
+    try:
+        sada = SadaMereni("data/rovna_cast.npy", "data/drazka.npy", "data/freza.npy")
+        sada.print_body(x_min=0.5)
+
+        kal = KalibratorProfilometru(LinearniRegrese())
+        vysledky = VyhodnoceniKalibrace.porovnani_modelu(kal, *sada.rovna)
+        vitez = VyhodnoceniKalibrace.nejlepsi_model(vysledky)
+
+        kal.nastaveni_strategie(vitez["strategie"])
+        kal.kalibrace_uhlu(*sada.rovna, preproc=vitez["preproc"])
+        kal.kalibrace_posuvu(*sada.drazka, sirka_ref=10.0474)
+        kal.ulozeni_kalibrace("kalibrace.yaml")
+
+        linearita = VyhodnoceniKalibrace.linearita(kal, sada.rovna)
+        VyhodnoceniKalibrace.print_modely(vysledky, vitez, kal, linearita)
+
+        kal_z_yamlu = KalibratorProfilometru.z_yamlu("kalibrace.yaml")
+        kal_z_yamlu.vykresleni(sada.do_seznamu(), vitez)
+    except ChybaDat as err:
+        print(f"Chyba při načítání dat: {err}")
