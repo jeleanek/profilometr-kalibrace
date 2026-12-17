@@ -109,6 +109,60 @@ class HuberRegrese(RegresniStrategie):
         return self._vyhodnoceni(m.coef_[0], m.intercept_, z, m.predict(X)) 
 
 
+class SadaMereni:
+    """Vypisuje přehled datových sad."""
+
+    def __init__(
+        self,
+        cesta_rovna: str,
+        cesta_drazka: str,
+        cesta_test: str,
+        nazev_testu: str = "Obecný profil – odvalovací fréza",
+    ):
+        self._rovna = nacteni_dat(cesta_rovna)
+        self._drazka = nacteni_dat(cesta_drazka)
+        self._test = nacteni_dat(cesta_test)
+        self._nazev_testu = nazev_testu
+
+    @property
+    def rovna(self) -> tuple[Profil, Profil]:
+        return self._rovna
+
+    @property
+    def drazka(self) -> tuple[Profil, Profil]:
+        return self._drazka
+
+    @property
+    def test(self) -> tuple[Profil, Profil]:
+        return self._test
+
+    def do_seznamu(self) -> list[tuple[str, Profil, Profil]]:
+        return [
+            ("Rovná část", *self._rovna),
+            ("Drážka", *self._drazka),
+            (self._nazev_testu, *self._test),
+        ]
+
+    def print_body(self, x_min: float = 0.5) -> None:
+        print("Počty bodů jednotlivých datových sad:")
+        print("┌──────────────────────────┬──────────┬──────────────┬───────────────────┐")
+        print("│ Sada dat                 │ Senzor   │   Počet bodů │ Po předzpracování │")
+        print("├──────────────────────────┼──────────┼──────────────┼───────────────────┤")
+        polozky = [
+            ("Rovná část", *self._rovna),
+            ("Drážka", *self._drazka),
+            ("Odvalovací fréza", *self._test),
+        ]
+        for idx, (nazev, pa, pb) in enumerate(polozky):
+            for i_senzor, p in enumerate((pa, pb)):
+                p_pre = p.predzpracovani(x_min)
+                sada_txt = nazev if i_senzor == 0 else ""
+                print(f"│ {sada_txt:<24} │ {p.nazev:<8} │ {p.pocet_raw:>12} │ {len(p_pre):>17} │")
+            if idx < len(polozky) - 1:
+                print("├──────────────────────────┼──────────┼──────────────┼───────────────────┤")
+        print("└──────────────────────────┴──────────┴──────────────┴───────────────────┘\n")
+
+
 class KalibratorProfilometru:
     """Řídící třída pro výpočet kalibračních parametrů, transformaci a vykreslení."""
 
@@ -291,6 +345,65 @@ def nacteni_dat(cesta: str) -> tuple[Profil, Profil]:
     if len(pa) < 10 or len(pb) < 10:
         raise ChybaDat(f"Soubor '{cesta}' obsahuje příliš málo platných bodů (A={len(pa)}, B={len(pb)}).")
     return pa, pb
+
+
+class VyhodnoceniKalibrace:
+    """Porovnává regresní modely a vypisuje souhrn kalibrace."""
+
+    @staticmethod
+    def dostupne_modely() -> list[tuple[RegresniStrategie, bool]]:
+        return [
+            (LinearniRegrese(), False),
+            (LinearniRegrese(), True),
+            (RansacRegrese(), False),
+            (RansacRegrese(), True),
+            (HuberRegrese(), False),
+            (HuberRegrese(), True),
+        ]
+
+    @classmethod
+    def porovnani_modelu(cls, kal: KalibratorProfilometru, rovna_a: Profil, rovna_b: Profil) -> list[dict]:
+        vysledky = []
+        for strat, preproc in cls.dostupne_modely():
+            kal.nastaveni_strategie(strat)
+            va, vb = kal.kalibrace_uhlu(rovna_a, rovna_b, preproc=preproc)
+            vysledky.append({
+                "strategie": strat,
+                "nazev": strat.nazev_modelu,
+                "preproc": preproc,
+                "rmse": 0.5 * (va["rmse"] + vb["rmse"]),
+                "mae": 0.5 * (va["mae"] + vb["mae"]),
+                "r2": 0.5 * (va["r2"] + vb["r2"]),
+            })
+        return vysledky
+
+    @staticmethod
+    def nejlepsi_model(vysledky: list[dict]) -> dict:
+        return min(vysledky, key=lambda v: v["rmse"])
+
+    @staticmethod
+    def linearita(kal: KalibratorProfilometru, rovna: tuple[Profil, Profil]) -> tuple[float, float]:
+        ra, rb = kal.transformace(*rovna)
+        return float(np.std(ra.z) * 1000.0), float(np.std(rb.z) * 1000.0)
+
+    @staticmethod
+    def print_modely(vysledky: list[dict], vitez: dict, kal: KalibratorProfilometru, linearita_um: tuple[float, float]) -> None:
+        print("Porovnání regresních modelů (rovná kalibrační tyč):")
+        print("┌────────────────────────┬───────────────┬────────────┬────────────┬───────────┐")
+        print("│ Model                  │ Preprocessing │ RMSE [mm]  │ MAE [mm]   │ R²        │")
+        print("├────────────────────────┼───────────────┼────────────┼────────────┼───────────┤")
+        for v in vysledky:
+            stav = "ANO" if v["preproc"] else "NE"
+            print(f"│ {v['nazev']:<22} │ {stav:^13} │ {v['rmse']:10.7f} │ {v['mae']:10.7f} │ {v['r2']:9.7f} │")
+        print("└────────────────────────┴───────────────┴────────────┴────────────┴───────────┘")
+
+        stav = "s preprocessingem" if vitez["preproc"] else "bez preprocessingu"
+        print(f"\nZvolený model: {vitez['nazev']} – {stav}")
+        print(f"Linearita po kalibraci: σ_A = {linearita_um[0]:.1f} µm, σ_B = {linearita_um[1]:.1f} µm\n")
+        print(
+            f"Parametry kalibrace: α_A = {kal.uhel_a_deg:+.3f}°, α_B = {kal.uhel_b_deg:+.3f}°, "
+            f"ΔX = {kal.posuv_x:+.3f} mm, ΔZ = {kal.posuv_z:+.3f} mm (kalibrace.yaml)"
+        )
 
 
 if __name__ == "__main__":
