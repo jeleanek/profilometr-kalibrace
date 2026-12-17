@@ -38,10 +38,14 @@ class Profil:
         return self._nazev
 
     def predzpracovani(self, x_min: float = 0.5) -> "Profil":
+        """Filtruje neplatné hodnoty a ořízne profil od zadané souřadnice X (x_min)."""
+
         maska = np.isfinite(self._x) & np.isfinite(self._z) & (self._x >= x_min)
         return Profil(self._x[maska], self._z[maska], self._nazev, self._pocet_raw)
     
     def rotace(self, uhel_rad: float) -> "Profil":
+        """Otočí profil o daný úhel."""
+
         c, s = np.cos(uhel_rad), np.sin(uhel_rad)
         return Profil(self._x * c - self._z * s, self._x * s + self._z * c, self._nazev, self._pocet_raw)
     
@@ -63,9 +67,11 @@ class RegresniStrategie(ABC):
 
     @abstractmethod
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
-        pass
+        """Natrénuje regresní model a vrátí metriky."""
 
     def _vyhodnoceni(self, smernice: float, usek: float, z_true: np.ndarray, z_pred: np.ndarray) -> dict:
+        """Spočítá parametry přímky a vyhodnotí kvalitu proložení."""
+
         mse = float(mean_squared_error(z_true, z_pred))
         return {
             "smernice": float(smernice),
@@ -82,6 +88,8 @@ class LinearniRegrese(RegresniStrategie):
     nazev_modelu = "LinearRegression (OLS)"
 
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
+        """Aplikuje lineární regresi."""
+
         X = x.reshape(-1, 1)
         m = LinearRegression().fit(X, z)
         return self._vyhodnoceni(m.coef_[0], m.intercept_, z, m.predict(X))
@@ -93,6 +101,8 @@ class RansacRegrese(RegresniStrategie):
     nazev_modelu = "RANSACRegressor"
 
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
+        """Aplikuje metodu RANSAC."""
+
         X = x.reshape(-1, 1)
         m = RANSACRegressor(residual_threshold=0.15, random_state=42).fit(X, z)
         return self._vyhodnoceni(m.estimator_.coef_[0], m.estimator_.intercept_, z, m.predict(X))
@@ -104,6 +114,7 @@ class HuberRegrese(RegresniStrategie):
     nazev_modelu = "HuberRegressor"
 
     def train(self, x: np.ndarray, z: np.ndarray) -> dict:
+        """Aplikuje Huberovu regresi."""
         X = x.reshape(-1, 1)
         m = HuberRegressor(max_iter=500).fit(X, z)
         return self._vyhodnoceni(m.coef_[0], m.intercept_, z, m.predict(X)) 
@@ -137,6 +148,8 @@ class SadaMereni:
         return self._test
 
     def do_seznamu(self) -> list[tuple[str, Profil, Profil]]:
+        """Vrátí sady profilů jako seznam pro vykreslení."""
+
         return [
             ("Rovná část", *self._rovna),
             ("Drážka", *self._drazka),
@@ -144,6 +157,8 @@ class SadaMereni:
         ]
 
     def print_body(self, x_min: float = 0.5) -> None:
+        """Printne tabulku s počty bodů před a po předzpracování."""
+
         print("Počty bodů jednotlivých datových sad:")
         print("┌──────────────────────────┬──────────┬──────────────┬───────────────────┐")
         print("│ Sada dat                 │ Senzor   │   Počet bodů │ Po předzpracování │")
@@ -213,6 +228,8 @@ class KalibratorProfilometru:
 
     @staticmethod
     def _uroven_zakladny(z: np.ndarray) -> float:
+        """Najde výškovou hladinu profilu."""
+
         hrany = np.arange(np.min(z) - 0.5, np.max(z) + 0.5, 0.25)
         pocty, _ = np.histogram(z, bins=hrany)
         stred = hrany[np.argmax(pocty)] + 0.125
@@ -220,6 +237,8 @@ class KalibratorProfilometru:
         return float(np.median(z[maska])) if np.any(maska) else float(np.median(z))
     
     def kalibrace_uhlu(self, profil_a: Profil, profil_b: Profil, preproc: bool = True, x_min: float = 0.5) -> tuple[dict, dict]:
+        """Určí úhly natočení a výškové offsety senzorů z kalibrační tyče."""
+
         self._preproc = preproc
         self._x_min = x_min
         a = profil_a.predzpracovani(x_min) if preproc else profil_a
@@ -234,6 +253,8 @@ class KalibratorProfilometru:
         return va, vb
 
     def kalibrace_posuvu(self, profil_a: Profil, profil_b: Profil, sirka_ref: float | None = None) -> tuple[float, float]:
+        """Určí vzájemný posuv senzorů v osách X a Z podle profilu drážky."""
+
         x_prah = self._x_min if self._preproc else 0.0
         a = profil_a.predzpracovani(x_prah).rotace(self._uhel_a) + (0.0, self._offset_z_a)
         b = profil_b.predzpracovani(x_prah).rotace(self._uhel_b) + (0.0, self._offset_z_b)
@@ -274,6 +295,8 @@ class KalibratorProfilometru:
         return self._posuv_x, self._posuv_z
 
     def transformace(self, profil_a: Profil, profil_b: Profil, srovnat_zakladnu: bool = True) -> tuple[Profil, Profil]:
+        """Aplikuje kalibraci na dvojici profilů a srovná základnu na Z = 0."""
+        
         x_prah = self._x_min if self._preproc else 0.0
         a = profil_a.predzpracovani(x_prah).rotace(self._uhel_a) + (self._offset_x_a, self._offset_z_a)
         b = profil_b.predzpracovani(x_prah).rotace(self._uhel_b) + (self._offset_x_b, self._offset_z_b)
@@ -284,14 +307,18 @@ class KalibratorProfilometru:
         return a, b
 
     def ulozeni_kalibrace(self, cesta: str = "kalibrace.yaml") -> str:
-        cesta = _vyres_cestu(cesta)
+        """Uloží aktuální kalibrační parametry do YAML souboru."""
+
+        cesta = _abs_cesta(cesta)
         with open(cesta, "w", encoding="utf-8") as f:
             yaml.safe_dump(self.parametry, f, sort_keys=False)
         return cesta
 
     @classmethod
     def z_yamlu(cls, cesta: str = "kalibrace.yaml", strategie: RegresniStrategie | None = None) -> "KalibratorProfilometru":
-        cesta = _vyres_cestu(cesta)
+        """Vytvoří instanci kalibrátoru z uloženého YAML souboru."""
+        
+        cesta = _abs_cesta(cesta)
         if not os.path.exists(cesta):
             raise ChybaDat(f"Kalibrační soubor '{cesta}' nebyl nalezen.")
         with open(cesta, "r", encoding="utf-8") as f:
@@ -310,17 +337,23 @@ class KalibratorProfilometru:
         return kal
 
     def vykresleni(self, sady: list[tuple[str, Profil, Profil]], vitez: dict) -> None:
+        """Vykreslí přehled profilů před a po kalibraci."""
+
         Vizualizer(self).vykresleni_figure(sady, vitez)
 
 
-def _vyres_cestu(cesta: str) -> str:
+def _abs_cesta(cesta: str) -> str:
+    """Převede relativní cestu na absolutní vzhledem k umístění skriptu."""
+
     if os.path.isabs(cesta):
         return cesta
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), cesta)
 
 
 def nacteni_dat(cesta: str) -> tuple[Profil, Profil]:
-    cesta = _vyres_cestu(cesta)
+    """Načte profily obou senzorů z .npy souboru a ověří jejich formát."""
+
+    cesta = _abs_cesta(cesta)
     if not os.path.exists(cesta):
         raise ChybaDat(f"Datový soubor '{cesta}' nebyl nalezen.")
     try:
@@ -353,6 +386,8 @@ class VyhodnoceniKalibrace:
 
     @staticmethod
     def dostupne_modely() -> list[tuple[RegresniStrategie, bool]]:
+        """Vrátí seznam dostupných regresních modelů včetně informaci o předzpracování."""
+
         return [
             (LinearniRegrese(), False),
             (LinearniRegrese(), True),
@@ -364,6 +399,8 @@ class VyhodnoceniKalibrace:
 
     @classmethod
     def porovnani_modelu(cls, kal: KalibratorProfilometru, rovna_a: Profil, rovna_b: Profil) -> list[dict]:
+        """Otestuje dostupné modely na rovné části a vrátí jejich metriky."""
+
         vysledky = []
         for strat, preproc in cls.dostupne_modely():
             kal.nastaveni_strategie(strat)
@@ -380,15 +417,21 @@ class VyhodnoceniKalibrace:
 
     @staticmethod
     def nejlepsi_model(vysledky: list[dict]) -> dict:
+        """Vybere model s nejnižším RMSE."""
+
         return min(vysledky, key=lambda v: v["rmse"])
 
     @staticmethod
     def linearita(kal: KalibratorProfilometru, rovna: tuple[Profil, Profil]) -> tuple[float, float]:
+        """Spočítá směrodatnou odchylku výšky Z zkalibrované rovné tyče v µm."""
+
         ra, rb = kal.transformace(*rovna)
         return float(np.std(ra.z) * 1000.0), float(np.std(rb.z) * 1000.0)
 
     @staticmethod
     def print_modely(vysledky: list[dict], vitez: dict, kal: KalibratorProfilometru, linearita_um: tuple[float, float]) -> None:
+        """Printne tabulku modelů, vítěze, linearitu a kalibrační parametry."""
+
         print("Porovnání regresních modelů (rovná kalibrační tyč):")
         print("┌────────────────────────┬───────────────┬────────────┬────────────┬───────────┐")
         print("│ Model                  │ Preprocessing │ RMSE [mm]  │ MAE [mm]   │ R²        │")
@@ -419,6 +462,8 @@ class Vizualizer:
         self._kalibrator = kalibrator
 
     def _plot_profil(self, ax, p: Profil, barva: str) -> None:
+        """Plotne body a spojnici jednoho profilu."""
+
         if len(p) > 1:
             skoky = np.where(np.hypot(np.diff(p.x), np.diff(p.z)) > 0.35)[0] + 1
             ax.plot(np.insert(p.x, skoky, np.nan), np.insert(p.z, skoky, np.nan), "-", color=barva, lw=0.9, alpha=0.45)
@@ -426,6 +471,7 @@ class Vizualizer:
 
     @staticmethod
     def _max_okno(fig) -> None:
+        """Maximalizuje okno."""
         manager = fig.canvas.manager
         if manager is None or not hasattr(manager, "window"):
             return
@@ -437,9 +483,9 @@ class Vizualizer:
             except Exception:
                 pass
 
-    def vykresleni_figure(
-        self, sady: list[tuple[str, Profil, Profil]], vitez: dict, maximalizovat: bool = True
-    ) -> None:
+    def vykresleni_figure(self, sady: list[tuple[str, Profil, Profil]], vitez: dict, maximalizovat: bool = True) -> None:
+        """Zobrazí finální vizualizaci."""
+        
         plt.rcParams.update({
             "toolbar": "none",
             "font.family": "serif",
